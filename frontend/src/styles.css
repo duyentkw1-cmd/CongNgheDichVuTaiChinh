@@ -28,3 +28,36 @@
 .ai-connection{margin-top:22px}.ai-connection .section-title{margin:0 0 12px}.ai-connection h3{display:flex;align-items:center;gap:8px}.ai-mode{display:inline-flex;padding:6px 10px;border-radius:8px;background:#f4ede0;color:#765e36;font-size:11px;font-weight:600}.ai-mode.enabled{background:#e8f1e8;color:#326444}.ai-provider-list{margin:12px 0}.ai-provider{display:flex;align-items:center;gap:9px;padding:11px 0;border-bottom:1px solid var(--line)}.ai-provider>div{flex:1;min-width:0}.ai-provider strong{font-size:12px;display:block}.ai-provider small{display:block;font-size:10px;color:var(--muted,#73846a);margin-top:4px}.ai-provider .configured{color:#3c7650}.ai-provider .missing{color:#b4aa9a}.ai-key-status{font-size:10px;white-space:nowrap;color:var(--muted,#73846a)}.ai-connection .footnote{font-size:10px;line-height:1.7;text-align:left;margin:12px 0}.ai-live-test{border-top:1px solid var(--line);padding-top:12px}.ai-live-test>p{font-size:12px;line-height:1.8;color:var(--muted,#73846a);margin:0 0 10px}.ai-live-test .checkbox{align-items:flex-start;margin-bottom:14px}.ai-live-test .secondary{width:100%}.ai-test-result{display:flex;gap:8px;margin-top:14px;background:#edf5ec;padding:12px;border-radius:12px;font-size:12px;line-height:1.7}.ai-test-result>svg{flex-shrink:0;margin-top:3px}.ai-test-result p{margin:4px 0}.ai-test-result small{font-size:10px;color:var(--muted,#73846a)}
 /* Local model status and learning data; the recording flow stays one action. */
 .local-privacy{display:flex;align-items:center;justify-content:center;gap:6px;font-size:10px;color:#70866d;margin:20px 0 0;line-height:1.6}.ai-mode{gap:6px}.training-details{border-top:1px solid #e8ece2;margin-top:20px;padding-top:14px;font-size:11px;line-height:1.8}.training-details summary{cursor:pointer;color:#335a40;font-weight:600}.training-details p{margin:12px 0;color:#788571}.training-scores{display:grid;grid-template-columns:1fr 1fr;gap:10px}.training-scores>div{background:#f0f5e9;border:1px solid #e4ebda;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:5px}.training-scores small{font-size:11px}.training-scores strong{font-size:23px;letter-spacing:-.8px;color:#306344}.training-scores span{font-size:9px;color:#819076}.dataset-links{display:flex;gap:8px;flex-wrap:wrap}.dataset-links a{display:flex;gap:4px;align-items:center;color:#376d4c;text-decoration:none;border:1px solid #dbe7d4;border-radius:8px;padding:6px 8px;font-size:10px}.ai-live-test textarea{width:100%;padding:12px;resize:vertical;border:1px solid #dfe7d7;background:#fafcf7;border-radius:10px;font:inherit;line-height:1.7}.ai-live-test label{display:block;font-size:11px;color:#64745e;line-height:2.1}.audio-upload{margin:12px 0;cursor:pointer}.audio-upload input{display:none}.model-score{background:#eef4e7;border:1px solid #dfe9d5;padding:10px 12px;border-radius:10px;font-size:10px;color:#5b7650;line-height:1.8}.model-score small{display:block;font-size:9px;color:#84917b}
+/* ===== Công nợ  ===== */
+.debt-summary{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 12px}
+.debt-sum-card{display:flex;flex-direction:column;gap:4px;text-align:left;padding:12px;border-radius:16px;border:1.5px solid #e5ebe6;background:#fff;font:inherit;cursor:pointer}
+.debt-sum-card.selected{border-color:#26765d;background:#f1f7f3}
+.debt-sum-card span{font-size:12px;color:#73846a}
+.debt-sum-card strong{font-size:16px}
+.debt-sum-card small{font-size:11px}
+.debt-add{padding:8px 12px;font-size:13px;display:inline-flex;gap:6px;align-items:center;width:auto}
+.debt-row{display:flex;justify-content:space-between;gap:10px;padding:12px;margin-bottom:8px;border-radius:16px;background:#fff;border:1px solid #e5ebe6}
+.debt-row.overdue{border-color:#e3a39a;background:#fff7f5}
+.debt-row.due_soon{border-color:#e6cf9b;background:#fffaf0}
+.debt-row.paid{opacity:.6}
+.debt-main{display:flex;flex-direction:column;gap:3px;text-align:left;background:none;border:0;padding:0;font:inherit;cursor:pointer;min-width:0;flex:1}
+.debt-main span{font-size:12px;color:#73846a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.debt-badge{align-self:flex-start;font-size:11px;padding:2px 8px;border-radius:999px;background:#eef2ef;color:#4a5a50}
+.debt-badge.overdue{background:#f8d9d4;color:#a3281b}
+.debt-badge.due_soon{background:#f7e8c5;color:#8a6212}
+.debt-badge.paid{background:#d9eddf;color:#26765d}
+.debt-amount{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.debt-amount small{font-size:11px;color:#73846a}
+.debt-pay{margin-top:2px;padding:5px 12px;border-radius:999px;border:0;background:#26765d;color:#fff;font-size:12px;cursor:pointer}
+.debt-pay-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px dashed #e5ebe6;font-size:13px}
+.debt-check{display:flex;gap:8px;align-items:center;font-size:13px}
+.debt-teaser{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:12px;margin:8px 0;border-radius:16px;border:1px solid #e5ebe6;background:#fff;font:inherit;cursor:pointer}
+.debt-teaser.warn{border-color:#e3a39a;background:#fff7f5}
+.debt-teaser p{margin:2px 0 0;font-size:12px;color:#73846a}
+.debt-teaser>div{flex:1}
+/* Thanh điều hướng 6 mục: không xuống dòng */
+.bottom-nav{display:grid !important;grid-template-columns:repeat(6,1fr) !important;gap:0 !important;padding-left:6px !important;padding-right:6px !important}
+.bottom-nav button{min-width:0;padding-left:2px !important;padding-right:2px !important}
+.bottom-nav button span{font-size:10.5px;white-space:nowrap}
+.bottom-nav .add-nav{margin:0 !important}
+.bottom-nav .add-nav>span{width:46px !important;height:46px !important}

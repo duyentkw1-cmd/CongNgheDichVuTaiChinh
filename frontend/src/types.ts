@@ -10,3 +10,7 @@ export type DraftItem = {kind:Kind;category:string;description:string;amount:num
 export type Draft = Omit<Transaction,'id'|'amount'|'created_at'|'updated_at'> & {amount:number|null;items?:DraftItem[];warnings?:string[];engine?:string;confirmation_message?:string;classification?:{score:number;kind_score:number;needs_review:boolean;alternatives:{category:string;score:number}[]}};
 export type Budget = {id:string;category:string;label:string;period:Period;limit:number;actual:number;exceeded:boolean;over:number;start:string;end:string};
 export type Report = {income:number;expense:number;balance:number;revenue:number;count:number;categories:{category:string;label:string;amount:number}[];series:{date:string;income:number;expense:number}[];transactions:Transaction[];start:string;end:string;scope:Scope;budgets:Budget[]};
+export type DebtKind = 'receivable' | 'payable';
+export type DebtStatus = 'open' | 'due_soon' | 'overdue' | 'paid';
+export type Debt = {id:string;kind:DebtKind;partner:string;phone:string|null;amount:number;paid:number;remaining:number;issue_date:string;due_date:string;days_left:number;status:DebtStatus;note:string;payments:{id:string;amount:number;date:string;method:'cash'|'transfer';note:string}[]};
+export type DebtList = {debts:Debt[];summary:{receivable:number;payable:number;receivable_overdue:number;payable_overdue:number;alert_count:number}};

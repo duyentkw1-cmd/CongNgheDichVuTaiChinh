@@ -1,0 +1,70 @@
+Folder PATH listing for volume WORK
+Volume serial number is 0000001D DCC9:E6B2
+D:\CNDVTC\CONGNGHEDICHVUTAICHINH\BACKEND
+|   ai.py
+|   db.py
+|   domain.py
+|   exports.py
+|   local_parse.py
+|   main.py
+|   market_assistant.py
+|   requirements.txt
+|   __init__.py
+|   
++---assets
+|       DejaVuSans-Bold.ttf
+|       DejaVuSans.ttf
+|       sample-receipt.png
+|       
+\---__pycache__
+        ai.cpython-312.pyc
+        db.cpython-312.pyc
+        domain.cpython-312.pyc
+        exports.cpython-312.pyc
+        local_parse.cpython-312.pyc
+        main.cpython-312.pyc
+        __init__.cpython-312.pyc
+        
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\capacitor.config.ts
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\index.html
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\package-lock.json
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\package.json
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\public
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\tsconfig.json
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\vite.config.ts
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\public\icon.svg
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\public\speech-demo.html
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\AIConnection.tsx
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\api.ts
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\App.tsx
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\Entry.tsx
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\main.tsx
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\speechToText.ts
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\styles.css
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\types.ts
+D:\CNDVTC\CongNgheDichVuTaiChinh\frontend\src\ui.tsx
+build_dataset.py
+evaluate.py
+predict.py
+text.py
+train.py
+__init__.py
+__pycache__
+benchmark_ocr.py
+demo_market_voice.py
+dev-server.mjs
+doctor.py
+generate_market_dataset.py
+package.py
+prepare_models.py
+setup_local.py
+test_ai.py
+test_app.py
+test_fixed_issues.py
+test_market_assistant.py
+test_ocr_errors.py
+test_receipt.py
+test_register.py
+test_vision.py
+_isolation.py
