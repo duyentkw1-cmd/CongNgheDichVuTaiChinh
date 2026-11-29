@@ -24,7 +24,7 @@ from .db import (ROOT, DATA, DATABASE_URL, TZ, Attachment, Audit, Budget, Househ
 from .domain import (CATEGORIES, TransactionInput, budget_status, period_range,
                      select_transactions, serialize, summarize)
 from .exports import export_file
-
+from . import debts as debts_module
 @asynccontextmanager
 async def lifespan(app):
     init_db()
@@ -427,7 +427,7 @@ def health():
 @app.get('/sample-receipt.png')
 def sample_receipt():
     return FileResponse(ROOT / 'backend' / 'assets' / 'sample-receipt.png')
-
+app.include_router(debts_module.build_router(current_user, db_session, audit))
 dist = ROOT / 'frontend' / 'dist'
 if dist.exists():
     app.mount('/', StaticFiles(directory=dist, html=True), name='frontend')
