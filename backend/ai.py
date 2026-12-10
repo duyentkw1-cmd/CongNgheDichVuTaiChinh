@@ -784,7 +784,8 @@ _RECEIPT_META = re.compile(
     r'tong|thanh\s*toan|thanh\s*tien|so\s*tien|tam\s*tinh|giam\s*gi[a-z]{0,4}|ngay|ng[a-z]{1,3}y|gio'
     r'|thu\s*ngan|dia\s*chi|hinh\s*thuc|tien\s*mat|chuyen\s*khoan|chuyen\s*tien|nhan\s*tien'
     r'|phi\s*giao\s*dich|ma\s*giao\s*dich|trang\s*thai|thoi\s*gian|cam\s*on|hen\s*gap'
-    r'|\bvat\b|thue|\bban\s*:|khach|\bdc\b|tien\s*hang')
+    r'|\bvat\b|thue|\bban\s*:|khach|\bdc\b|tien\s*hang'
+    r'|giao\s*dich|tien\s*ck|\bck\s*:|ma\s*hang|ten\s*(?:san\s*pham|mon|hang)|so\s*luong|website|bang\s*chu')
 # Phone numbers, invoice numbers and tax codes: long digit runs without
 # thousand separators. Real amounts on receipts are printed with separators.
 _RECEIPT_ID_NUMBER = re.compile(r'(?<![\d.,])\d{7,}(?![\d.,])')
@@ -854,15 +855,21 @@ def _receipt_item_name(line):
 def receipt_items(text):
     """All item rows on a receipt as [{'name', 'amount'}]; amount is the last price
     on the row (the line total), or None when it cannot be read."""
+    total, _ = receipt_amount(text)
     items = []
     for line in (ln.strip() for ln in text.splitlines()):
         folded = fold(line)
         if not line or _RECEIPT_META.search(folded) or _RECEIPT_SKIP.search(folded):
             continue
         name = _receipt_item_name(line)
-        if name:
-            prices = [v for v in money_candidates(_RECEIPT_ID_NUMBER.sub(' ', folded), bare=True) if v > 0]
-            items.append({'name': name, 'amount': prices[-1] if prices else None})
+        if not name:
+            continue
+        prices = [v for v in money_candidates(_RECEIPT_ID_NUMBER.sub(' ', folded), bare=True) if v > 0]
+        # A row without a readable price, or whose price is the receipt total, is
+        # almost always a misread header/footer rather than an item.
+        if not prices or (total and prices[-1] == total):
+            continue
+        items.append({'name': name, 'amount': prices[-1]})
     return items
 
 
@@ -888,8 +895,17 @@ def receipt_description(text):
     title = next((ln for ln in lines[:6] if re.search(
         r'\b(hoa don|phieu|bien (?:lai|nhan)|chuyen (?:tien|khoan)|nhan tien)\b', fold(ln))), '')
     store = next((ln for ln in lines[:4] if re.search(
-        r'\b(cua hang|tiem|quan|sieu thi|nha thuoc|dich vu|cong ty)\b', fold(ln))), '')
+        r'\b(cua hang|tiem|quan|sieu thi|nha thuoc|dich vu|cong ty|mart|minimart|shop|store|tap hoa)\b',
+        fold(ln))), '')
+    # Keep only the store name itself, without OCR noise around it.
+    store = re.sub(r'^\W+|[^\w)]+$', '', store)
+    store = re.sub(r'\s+\S{1,2}$', '', store).strip()
     items = [it['name'] for it in receipt_items(text)]
+    # With a single readable row on a long receipt the "item" is usually an OCR
+    # fragment; naming the store is more useful than a garbled product name.
+    if len(items) == 1 and store and not explicit:
+        desc = f'Mua hàng tại {store}'
+        return desc[:300], [desc, ' '.join(x for x in (title, store, items[0]) if x)]
     if explicit:
         cands = [explicit]
         if title:
@@ -954,34 +970,78 @@ def analyze_receipt(text):
             'classification': result, 'receipt_items': receipt_items(text)}
 
 
+def _crop_paper(im):
+    """Return the receipt cropped out of a photo, or None when unsure.
+
+    Receipt paper under indoor light is neutral-to-warm (blue <= red), while
+    common backgrounds such as a bed sheet or a dark table are cool or dark. The
+    crop is used only when the paper is a clear, smaller part of the photo.
+    """
+    small = im.copy()
+    small.thumbnail((600, 600))
+    a = np.asarray(small, dtype=np.float32)
+    paper = (a.max(axis=2) > 120) & ((a[..., 2] - a[..., 0]) < 8)
+
+    def span(profile, threshold):
+        idx = np.where(profile > threshold)[0]
+        return (int(idx[0]), int(idx[-1]) + 1) if len(idx) else None
+
+    xs, ys = span(paper.mean(axis=0), 0.35), span(paper.mean(axis=1), 0.25)
+    if not xs or not ys:
+        return None
+    area = (xs[1] - xs[0]) * (ys[1] - ys[0]) / (small.width * small.height)
+    if not 0.12 <= area <= 0.85:
+        return None
+    sx, sy = im.width / small.width, im.height / small.height
+    pad = 15
+    box = (max(0, int(xs[0] * sx) - pad), max(0, int(ys[0] * sy) - pad),
+           min(im.width, int(xs[1] * sx) + pad), min(im.height, int(ys[1] * sy) + pad))
+    return im.crop(box)
+
+
+def _ocr_image(im, quick=False):
+    """OCR one image: a single fast pass, then other variants if it reads poorly.
+    With quick=True only the fast pass runs (used for a speculative crop)."""
+    images = []
+    for prep_im in _preprocess_for_ocr(im):
+        buffer = io.BytesIO()
+        prep_im.save(buffer, format='PNG')
+        images.append(buffer.getvalue())
+    # Fast path: one Tesseract pass (gentle contrast, block-of-text mode) is
+    # enough for most clear receipts.
+    best_text = _run_tesseract(images[0], '6')
+    best_score = score_ocr_text(best_text)
+    if quick or _ocr_good_enough(best_text, best_score):
+        return best_text, best_score
+    attempts = [(img, psm) for i, img in enumerate(images) for psm in ('6', '3', '4')
+                if (i, psm) != (0, '6')]
+    workers = max(1, min(4, (os.cpu_count() or 2) // 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for text in pool.map(lambda a: _run_tesseract(*a), attempts):
+            s = score_ocr_text(text)
+            if s > best_score:
+                best_score, best_text = s, text
+    return best_text, best_score
+
+
 def ocr(content):
     if not (tesseract_path() and all((tessdata_path()/f'{lang}.traineddata').is_file() for lang in ('vie','eng'))):
         raise HTTPException(503,'Chưa có bộ đọc ảnh Tesseract trên máy. Vui lòng cài Tesseract hoặc cấu hình GEMINI_API_KEY trong file .env.')
     raw=clean_image(content)
     with Image.open(io.BytesIO(raw)) as im:
+        im = im.convert('RGB')
         image_side = max(im.size)
-        preprocessed_images = _preprocess_for_ocr(im)
-
-    images = []
-    for prep_im in preprocessed_images:
-        buffer = io.BytesIO()
-        prep_im.save(buffer, format='PNG')
-        images.append(buffer.getvalue())
-
-    # Fast path: one Tesseract pass (gentle contrast, block-of-text mode) is
-    # enough for most clear receipts. Only fall back to the other variants
-    # when that pass misses an amount or reads too little text.
-    best_text = _run_tesseract(images[0], '6')
-    best_score = score_ocr_text(best_text)
-    if not _ocr_good_enough(best_text, best_score):
-        attempts = [(img, psm) for i, img in enumerate(images) for psm in ('6', '3', '4')
-                    if (i, psm) != (0, '6')]
-        workers = max(1, min(4, (os.cpu_count() or 2) // 2))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for text in pool.map(lambda a: _run_tesseract(*a), attempts):
-                s = score_ocr_text(text)
-                if s > best_score:
-                    best_score, best_text = s, text
+        best_text, best_score = '', -1000.0
+        # A receipt photographed on a table often fills only part of the frame;
+        # the background skews deskew/contrast and its texture is read as junk.
+        # Try the cropped paper first and keep it only if it reads well.
+        paper = _crop_paper(im)
+        if paper is not None:
+            best_text, best_score = _ocr_image(paper, quick=True)
+        if not _ocr_good_enough(best_text, best_score):
+            text, score = _ocr_image(im)
+            if score > best_score:
+                best_text, best_score = text, score
 
     text = clean_ocr_noise(best_text)
     text = fix_handwriting_ocr_errors(text)  # sửa lỗi nhầm ký tự khi đọc chữ viết tay
