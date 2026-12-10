@@ -61,3 +61,4 @@
 .bottom-nav button span{font-size:10.5px;white-space:nowrap}
 .bottom-nav .add-nav{margin:0 !important}
 .bottom-nav .add-nav>span{width:46px !important;height:46px !important}
+.receipt-items ul{list-style:none;margin:8px 0 4px;padding:0;max-height:240px;overflow-y:auto}.receipt-items li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid #e3e8dc;font-size:13px}.receipt-items li:last-child{border-bottom:0}.receipt-items li span{overflow-wrap:anywhere}.receipt-items li b{white-space:nowrap;font-weight:600}.receipt-items small{display:block;color:#79896b;font-size:11px;margin-top:4px}

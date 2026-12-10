@@ -273,20 +273,19 @@ def clean_image(content):
         raise HTTPException(400,'Ảnh không hợp lệ. Dùng JPG, PNG hoặc WebP dưới 24 megapixel.') from None
 
 
-def _deskew(gray, max_angle=15.0, step=0.5):
-    """Straighten a tilted receipt photo using two-stage coarse-to-fine search."""
+def _deskew(gray, max_angle=8.0, step=0.5):
+    """Straighten a tilted receipt photo.
+
+    Text rows make the horizontal ink profile spiky when the image is level, so
+    pick the rotation whose row sums have the highest variance. Runs on a small
+    copy, so it costs only a few tens of milliseconds.
+    """
     small = gray.copy()
-    small.thumbnail((700, 700))
+    small.thumbnail((800, 800))
     arr = np.asarray(small, dtype=np.float32)
-    ink = Image.fromarray(((arr < arr.mean() * 0.82) * 255).astype(np.uint8))
-    coarse_angle, best_score = 0.0, -1.0
-    for angle in np.arange(-max_angle, max_angle + 1e-6, 1.5):
-        rows = (np.asarray(ink.rotate(float(angle), resample=Image.Resampling.NEAREST)) > 0).sum(axis=1)
-        score = float(np.var(rows))
-        if score > best_score:
-            coarse_angle, best_score = float(angle), score
-    best_angle = coarse_angle
-    for angle in np.arange(max(-max_angle, coarse_angle - 1.5), min(max_angle, coarse_angle + 1.5) + 1e-6, step):
+    ink = Image.fromarray(((arr < arr.mean() * 0.8) * 255).astype(np.uint8))
+    best_angle, best_score = 0.0, -1.0
+    for angle in np.arange(-max_angle, max_angle + 1e-6, step):
         rows = (np.asarray(ink.rotate(float(angle), resample=Image.Resampling.NEAREST)) > 0).sum(axis=1)
         score = float(np.var(rows))
         if score > best_score:
@@ -311,25 +310,20 @@ def _preprocess_for_ocr(im):
         scale = 1400.0 / max(w, h)
         gray = gray.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
 
+    results = []
     # Method 1: Gentle autocontrast preserving clean character shapes
     c1 = ImageOps.autocontrast(gray, cutoff=0.5)
+    results.append(c1)
 
-    # Method 2: Local adaptive background normalization for uneven shadows / low light
-    arr_c1 = np.asarray(c1, dtype=np.float32)
-    bg = np.asarray(c1.filter(ImageFilter.BoxBlur(25)), dtype=np.float32)
-    norm_arr = np.clip((arr_c1 / np.maximum(bg, 22.0)) * 238.0, 0, 255).astype(np.uint8)
-    norm_im = ImageOps.autocontrast(Image.fromarray(norm_arr), cutoff=0.5)
+    # Method 2: Contrast enhanced for low-contrast receipt photos
+    enhancer = ImageEnhance.Contrast(c1)
+    results.append(enhancer.enhance(1.4))
 
-    # Method 3: Invert white-on-dark banner regions (e.g. bank app headers) without hurting light body
-    bg_wide = np.asarray(c1.filter(ImageFilter.BoxBlur(32)), dtype=np.float32)
-    dark_banner = bg_wide < 130.0
-    has_white_on_dark = bool(np.mean(dark_banner & (arr_c1 > 170.0)) > 0.002)
-    if has_white_on_dark:
-        inv_arr = np.where(dark_banner, 255.0 - arr_c1, norm_arr).astype(np.uint8)
-        m3 = Image.fromarray(inv_arr)
-        return [m3, c1, norm_im]
-    m3 = norm_im.filter(ImageFilter.UnsharpMask(radius=1.1, percent=110, threshold=3))
-    return [c1, norm_im, m3]
+    # Method 3: Threshold binarization for receipts with uneven shading
+    arr = np.array(c1)
+    thresh = int(float(np.mean(arr)) * 0.88)
+    binary = c1.point(lambda p: 255 if p > thresh else 0)
+    results.append(binary)
 
     return results
 
@@ -833,7 +827,9 @@ def _receipt_item_name(line):
     """Item name from a receipt row such as "Bánh da nem 1 chiếc 4,000 4,000" or
     "3 | Tôm chiên xù | 3 | 300.000 | 900.000": the leading words before the
     first number. Rows must end with a price."""
-    if re.search(r'\d{1,2}\s*[/-]\s*\d{1,2}', line):
+    # Date-like rows (12/11, 3-11-2026) are not items. Digits on both sides must
+    # end there, so a misread price such as "80/000" is not taken for a date.
+    if re.search(r'(?<!\d)\d{1,2}\s*[/-]\s*\d{1,2}(?:\s*[/-]\s*\d{2,4})?(?!\d)', line):
         return None
     if not re.search(r'\d[\d.,]*\s*(?:đ|d|vnd|k)?\W{0,3}$', line, re.IGNORECASE):
         return None
@@ -854,6 +850,21 @@ def _receipt_item_name(line):
             return None  # line starts with price/amount (e.g. '+850.000 VND'), not an item
     name = ' '.join(words[:6])
     return name if len(name.replace(' ', '')) >= 3 else None
+
+def receipt_items(text):
+    """All item rows on a receipt as [{'name', 'amount'}]; amount is the last price
+    on the row (the line total), or None when it cannot be read."""
+    items = []
+    for line in (ln.strip() for ln in text.splitlines()):
+        folded = fold(line)
+        if not line or _RECEIPT_META.search(folded) or _RECEIPT_SKIP.search(folded):
+            continue
+        name = _receipt_item_name(line)
+        if name:
+            prices = [v for v in money_candidates(_RECEIPT_ID_NUMBER.sub(' ', folded), bare=True) if v > 0]
+            items.append({'name': name, 'amount': prices[-1] if prices else None})
+    return items
+
 
 def receipt_description(text):
     """Return (description shown to the user, candidate texts for the classifier)."""
@@ -878,14 +889,7 @@ def receipt_description(text):
         r'\b(hoa don|phieu|bien (?:lai|nhan)|chuyen (?:tien|khoan)|nhan tien)\b', fold(ln))), '')
     store = next((ln for ln in lines[:4] if re.search(
         r'\b(cua hang|tiem|quan|sieu thi|nha thuoc|dich vu|cong ty)\b', fold(ln))), '')
-    items = []
-    for line in lines:
-        folded = fold(line)
-        if _RECEIPT_META.search(folded) or _RECEIPT_SKIP.search(folded):
-            continue
-        name = _receipt_item_name(line)
-        if name:
-            items.append(name)
+    items = [it['name'] for it in receipt_items(text)]
     if explicit:
         cands = [explicit]
         if title:
@@ -900,7 +904,12 @@ def receipt_description(text):
             desc = ', '.join(items[:3])
         # Item names alone are often clearer than with the header (which may be
         # generic), but the header helps for bills like "Hóa đơn tiền điện".
-        return desc[:300], [desc, ' '.join(x for x in (title_for_model, store, desc) if x)]
+        cands = [desc, ' '.join(x for x in (title_for_model, store, desc) if x)]
+        # Show only 3 names to keep the ledger readable; the full list is
+        # returned separately as receipt_items.
+        if len(items) > 3:
+            desc += f' và {len(items) - 3} món khác'
+        return desc[:300], cands
     if title:
         return (f'{title} - {store}' if store else title)[:300], [f'{title_for_model} {store}'.strip()]
     if store:
@@ -942,7 +951,7 @@ def analyze_receipt(text):
             'description': description,
             'confirmation_message': confirmation_msg,
             'scope': 'business', 'raw_text': text, 'engine': 'local', 'providers': ['finance_local'],
-            'classification': result}
+            'classification': result, 'receipt_items': receipt_items(text)}
 
 
 def ocr(content):
