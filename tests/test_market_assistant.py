@@ -123,15 +123,22 @@ class TestMarketAssistant(unittest.TestCase):
             "item_summary": "bán 5 kg thịt lợn"
         }
 
-        # 1. CONFIRM_SAVE
-        for phrase in ["ừ", "có", "uh", "vâng", "dạ có", "đúng rồi", "lưu đi", "ghi đi", "ok", "chuẩn"]:
+        # 1. CONFIRM_SAVE (bao gồm các biến thể có/ừ/ok/ờ có/có ạ/chốt)
+        for phrase in [
+            "ừ", "có", "có ạ", "có nha", "có nhé", "có chứ", "có lưu", "ờ có", "à có",
+            "uh", "vâng", "dạ có", "đúng rồi", "lưu đi", "lưu vào sổ", "ghi đi", "ok", "chuẩn", "chốt đi"
+        ]:
             res = handle_confirmation_rules(phrase, draft)
             self.assertEqual(res["action"], "CONFIRM_SAVE", f"Failed for {phrase}")
             self.assertIn("Đã lưu", res["reply_message"])
             self.assertEqual(res["updated_draft"]["amount"], 500000)
 
-        # 2. RETRY_SPEAK
-        for phrase in ["không", "không phải", "nhầm rồi", "nói lại", "làm lại", "chưa đúng", "thôi", "hủy"]:
+        # 2. RETRY_SPEAK (bao gồm không/0/nô/no/ko/đừng/hủy/bỏ)
+        for phrase in [
+            "không", "0", "0 lưu", "0 ạ", "nô", "no", "ko", "k", "không ạ", "không đâu", "không có",
+            "không muốn", "không cần", "đừng lưu", "không phải", "nhầm rồi",
+            "nói lại", "làm lại", "chưa đúng", "thôi", "hủy", "bỏ đi"
+        ]:
             res = handle_confirmation_rules(phrase, draft)
             self.assertEqual(res["action"], "RETRY_SPEAK", f"Failed for {phrase}")
             # RETRY_SPEAK must clear the draft
@@ -152,8 +159,22 @@ class TestMarketAssistant(unittest.TestCase):
         self.assertEqual(res_type_update["updated_draft"]["type"], "chi")
 
         # 4. UNCLEAR
-        res_unclear = handle_confirmation_rules("ờ... gì cơ", draft)
-        self.assertEqual(res_unclear["action"], "UNCLEAR")
+        for phrase in ["ờ... gì cơ", "hả?", "alo nghe thấy không"]:
+            res_unclear = handle_confirmation_rules(phrase, draft)
+            self.assertEqual(res_unclear["action"], "UNCLEAR", f"Failed for {phrase}")
+
+    def test_trained_confirmation_model(self):
+        from ml.train_confirm import confirm_model_ready, predict_confirmation_intent
+
+        self.assertTrue(confirm_model_ready())
+        for phrase in ["Có ạ", "Ừ lưu đi", "Ok chốt luôn"]:
+            action, conf = predict_confirmation_intent(phrase)
+            self.assertEqual(action, "CONFIRM_SAVE", f"Failed ML for {phrase}")
+            self.assertGreaterEqual(conf, 0.55)
+        for phrase in ["Không", "Nô", "Ko lưu đâu", "Đừng ghi nữa"]:
+            action, conf = predict_confirmation_intent(phrase)
+            self.assertEqual(action, "RETRY_SPEAK", f"Failed ML for {phrase}")
+            self.assertGreaterEqual(conf, 0.55)
 
     def test_api_handlers(self):
         # 1. Test market_extract

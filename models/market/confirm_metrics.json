@@ -1,0 +1,13 @@
+{
+  "version": "market-confirm-v1",
+  "selected_model": "logreg(C=0.5)",
+  "counts": {
+    "train": 3668,
+    "validation": 723,
+    "test": 710
+  },
+  "validation_macro_f1": 1.0,
+  "test_accuracy": 1.0,
+  "test_macro_f1": 1.0,
+  "dataset_sha256": "8e1cada8abcc72da926677bba686f350a918522aa8a48ed6ca22e30c2f23b160"
+}

@@ -10,7 +10,9 @@ echo Huan luyen tu datasets\train.csv, chon tham so bang validation.csv, danh gi
 echo Khong tu tao lai hay ghi de du lieu CSV cua ban.
 .venv\Scripts\python.exe -m ml.train
 if errorlevel 1 goto error
-echo Da luu model va bao cao trong models\finance. Khoi dong lai app de nap model moi.
+.venv\Scripts\python.exe -m ml.train_confirm
+if errorlevel 1 goto error
+echo Da luu model va bao cao trong models\finance va models\market. Khoi dong lai app de nap model moi.
 pause
 exit /b 0
 :error

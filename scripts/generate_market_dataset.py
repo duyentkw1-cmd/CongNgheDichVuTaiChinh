@@ -401,14 +401,25 @@ def generate_expanded_dataset():
 
     # Các câu đồng ý (CONFIRM_SAVE)
     confirm_phrases = [
-        "Có", "ừ", "uh", "Ừ ghi đi", "Lưu đi em", "Ghi vào sổ nhé",
-        "Đúng rồi", "Chuẩn rồi đấy", "Lưu luôn", "Ok", "Oke", "Yes", "Chuẩn",
-        "Được rồi", "Ghi luôn đi", "Chuẩn rồi", "Lưu nhé", "Ghi lại hộ chị"
+        "Có", "Có ạ", "Có chứ", "Có nha", "Có nhé", "Có rồi", "Có đi",
+        "Có lưu", "Có lưu đi", "Có ghi", "Có ghi lại", "Có muốn", "Có có",
+        "Ờ có", "À có", "Ừm có", "Ừ", "Ừm", "uh", "uhm", "Ừ ghi đi", "Ừ lưu đi",
+        "Dạ", "Dạ có", "Dạ vâng", "Dạ đúng", "Dạ lưu đi", "Vâng", "Vâng ạ", "Vâng lưu đi",
+        "Lưu", "Lưu đi", "Lưu đi em", "Lưu luôn", "Lưu nhé", "Lưu lại", "Lưu vào sổ",
+        "Ghi", "Ghi đi", "Ghi luôn", "Ghi lại", "Ghi vào sổ nhé", "Ghi lại hộ chị",
+        "Đúng", "Đúng rồi", "Chuẩn", "Chuẩn rồi", "Chuẩn rồi đấy", "Chuẩn luôn", "Chính xác",
+        "Ok", "Oke", "Okay", "Ok lưu đi", "Yes", "Yep", "Yeah", "Đồng ý", "Được", "Được rồi",
+        "Chốt", "Chốt đi",
     ]
     # Các câu từ chối (RETRY_SPEAK)
     reject_phrases = [
-        "Không", "Không phải", "Nhầm rồi", "Nói lại từ đầu", "Thôi hủy",
-        "Bỏ qua đi", "Sai rồi", "Đừng lưu", "Hủy đi em", "Thôi", "Nói lại", "Bỏ đi"
+        "Không", "Không ạ", "Không nha", "Không nhé", "Không đâu", "Không có",
+        "Không phải", "Không đúng", "Chưa đúng", "Không lưu", "Không lưu đâu",
+        "Không ghi", "Không ghi lại", "Không muốn", "Không cần", "Không không",
+        "Nô", "No", "Nope", "Ko", "K", "Đừng", "Đừng lưu", "Đừng ghi",
+        "Nhầm", "Nhầm rồi", "Sai", "Sai rồi", "Thôi", "Thôi bỏ", "Thôi hủy",
+        "Hủy", "Hủy đi", "Hủy đi em", "Bỏ", "Bỏ đi", "Bỏ qua", "Bỏ qua đi",
+        "Nói lại", "Nói lại từ đầu", "Làm lại", "Ghi lại từ đầu", "Từ từ",
     ]
     # Các câu sửa (UPDATE_AND_CONFIRM)
     edit_phrases = [

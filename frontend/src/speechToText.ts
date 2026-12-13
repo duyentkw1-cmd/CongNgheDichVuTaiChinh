@@ -12,6 +12,8 @@ export const isSpeechSupported = (): boolean => Boolean(SpeechRecognitionClass);
 let recognitionInstance: any = null;
 let isListeningState = false;
 let listenSilenceTimer: number | null = null;
+let lastStopAt = 0;
+let pendingStartTimer: number | null = null;
 
 function clearListenSilenceTimer(): void {
   if (listenSilenceTimer !== null && typeof window !== 'undefined') {
@@ -20,9 +22,25 @@ function clearListenSilenceTimer(): void {
   }
 }
 
+function clearPendingStartTimer(): void {
+  if (pendingStartTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(pendingStartTimer);
+    pendingStartTimer = null;
+  }
+}
+
 let activeSpeakId = 0;
 let activeAudio: HTMLAudioElement | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeTimers: number[] = [];
+
+if (typeof window !== 'undefined' && window.speechSynthesis) {
+  try {
+    window.speechSynthesis.getVoices();
+  } catch {
+    // Bỏ qua
+  }
+}
 
 function clearSpeechTimers(): void {
   for (const id of activeTimers) {
@@ -54,8 +72,11 @@ export function stopSpeaking(): void {
   }
 
   if (window.speechSynthesis) {
+    activeUtterance = null;
     try {
-      window.speechSynthesis.cancel();
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
     } catch {
       // Bỏ qua
     }
@@ -87,82 +108,96 @@ export function startListening(
   const continuous = Boolean(options?.continuous);
   const silenceMs = options?.silenceMs ?? 1800;
 
-  try {
-    const instance = new SpeechRecognitionClass();
-    recognitionInstance = instance;
-    instance.lang = 'vi-VN';
-    instance.continuous = continuous;
-    instance.interimResults = true;
-    instance.maxAlternatives = 1;
+  const launch = () => {
+    try {
+      const instance = new SpeechRecognitionClass();
+      recognitionInstance = instance;
+      instance.lang = 'vi-VN';
+      instance.continuous = continuous;
+      instance.interimResults = true;
+      instance.maxAlternatives = 1;
 
-    let latestFullText = '';
+      let latestFullText = '';
 
-    instance.onresult = (event: any) => {
-      if (recognitionInstance !== instance) return;
+      instance.onresult = (event: any) => {
+        if (recognitionInstance !== instance) return;
 
-      if (continuous) {
-        const parts: string[] = [];
-        for (let i = 0; i < event.results.length; ++i) {
-          const text = (event.results[i][0]?.transcript || '').trim();
-          if (text) parts.push(text);
+        if (continuous) {
+          const parts: string[] = [];
+          for (let i = 0; i < event.results.length; ++i) {
+            const text = (event.results[i][0]?.transcript || '').trim();
+            if (text) parts.push(text);
+          }
+          const currentText = parts.join(' ').replace(/\s+/g, ' ').trim();
+          if (!currentText) return;
+          latestFullText = currentText;
+          onResult(currentText, false);
+          clearListenSilenceTimer();
+          listenSilenceTimer = window.setTimeout(() => {
+            if (recognitionInstance !== instance) return;
+            stopListening();
+            onResult(latestFullText, true);
+          }, silenceMs);
+          return;
         }
-        const currentText = parts.join(' ').replace(/\s+/g, ' ').trim();
-        if (!currentText) return;
-        latestFullText = currentText;
-        onResult(currentText, false);
+
+        let interimTranscript = '';
+        let finalTranscript = '';
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          const item = event.results[i];
+          const text = item[0]?.transcript || '';
+          if (item.isFinal) {
+            finalTranscript += text;
+          } else {
+            interimTranscript += text;
+          }
+        }
+
+        const currentText = (finalTranscript || interimTranscript).trim();
+        const isFinal = Boolean(finalTranscript);
+
+        if (currentText) {
+          onResult(currentText, isFinal);
+        }
+      };
+
+      instance.onerror = (event: any) => {
+        if (recognitionInstance !== instance) return;
         clearListenSilenceTimer();
-        listenSilenceTimer = window.setTimeout(() => {
-          if (recognitionInstance !== instance) return;
-          stopListening();
-          onResult(latestFullText, true);
-        }, silenceMs);
-        return;
-      }
+        isListeningState = false;
+        recognitionInstance = null;
+        lastStopAt = Date.now();
+        if (onError) onError(event);
+      };
 
-      let interimTranscript = '';
-      let finalTranscript = '';
+      instance.onend = () => {
+        if (recognitionInstance !== instance) return;
+        clearListenSilenceTimer();
+        isListeningState = false;
+        recognitionInstance = null;
+        lastStopAt = Date.now();
+        if (onEnd) onEnd();
+      };
 
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        const item = event.results[i];
-        const text = item[0]?.transcript || '';
-        if (item.isFinal) {
-          finalTranscript += text;
-        } else {
-          interimTranscript += text;
-        }
-      }
-
-      const currentText = (finalTranscript || interimTranscript).trim();
-      const isFinal = Boolean(finalTranscript);
-
-      if (currentText) {
-        onResult(currentText, isFinal);
-      }
-    };
-
-    instance.onerror = (event: any) => {
-      if (recognitionInstance !== instance) return;
+      instance.start();
+      isListeningState = true;
+    } catch (error) {
       clearListenSilenceTimer();
       isListeningState = false;
       recognitionInstance = null;
-      if (onError) onError(event);
-    };
+      if (onError) onError(error);
+    }
+  };
 
-    instance.onend = () => {
-      if (recognitionInstance !== instance) return;
-      clearListenSilenceTimer();
-      isListeningState = false;
-      recognitionInstance = null;
-      if (onEnd) onEnd();
-    };
-
-    instance.start();
-    isListeningState = true;
-  } catch (error) {
-    clearListenSilenceTimer();
-    isListeningState = false;
-    recognitionInstance = null;
-    if (onError) onError(error);
+  const elapsedSinceStop = Date.now() - lastStopAt;
+  if (elapsedSinceStop < 140) {
+    pendingStartTimer = window.setTimeout(() => {
+      pendingStartTimer = null;
+      launch();
+    }, 140 - elapsedSinceStop);
+  } else {
+    launch();
   }
 }
 
@@ -170,16 +205,22 @@ export function startListening(
  * Chủ động dừng lắng nghe thủ công
  */
 export function stopListening(): void {
+  clearPendingStartTimer();
   clearListenSilenceTimer();
   const current = recognitionInstance;
   recognitionInstance = null;
   isListeningState = false;
   if (current) {
+    lastStopAt = Date.now();
     try {
       current.onresult = null;
       current.onerror = null;
       current.onend = null;
-      current.stop();
+      if (typeof current.abort === 'function') {
+        current.abort();
+      } else {
+        current.stop();
+      }
     } catch {
       // Bỏ qua nếu đã ngắt
     }
@@ -231,8 +272,8 @@ export function speakVietnamese(text: string, onEnd?: () => void): void {
     return;
   }
 
-  // Nếu Google TTS vượt quá 200 ký tự, ưu tiên SpeechSynthesis hoặc rút gọn an toàn
-  if (text.length > 190) {
+  // Nếu Google TTS vượt quá 200 ký tự hoặc đang offline, dùng SpeechSynthesis ngay tránh chờ timeout mạng
+  if (text.length > 190 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     fallbackSpeechSynthesis(text, speakId, maxPlaybackMs, finish);
     return;
   }
@@ -274,7 +315,7 @@ export function speakVietnamese(text: string, onEnd?: () => void): void {
       }
       if (activeAudio === audio) activeAudio = null;
       fallbackSpeechSynthesis(text, speakId, maxPlaybackMs, finish);
-    }, 3000);
+    }, 1400);
     activeTimers.push(loadTimer);
 
     const handleFallback = () => {
@@ -320,7 +361,6 @@ function fallbackSpeechSynthesis(
     return;
   }
 
-  window.speechSynthesis.cancel();
   const viVoice = preselectedVoice || getVietnameseVoice();
 
   // Chỉ đọc bằng SpeechSynthesis nếu thực sự có voice tiếng Việt
@@ -330,28 +370,73 @@ function fallbackSpeechSynthesis(
     return;
   }
 
-  const safetyTimer = window.setTimeout(() => {
-    if (speakId !== activeSpeakId) return;
+  const wasActive = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+  if (wasActive) {
     try {
       window.speechSynthesis.cancel();
     } catch {
       // Bỏ qua
     }
-    onFinish();
-  }, maxPlaybackMs);
-  activeTimers.push(safetyTimer);
+  }
 
-  const u = new SpeechSynthesisUtterance(text);
-  u.voice = viVoice;
-  u.lang = 'vi-VN';
-  u.rate = 1.0;
-  u.onend = () => {
-    window.clearTimeout(safetyTimer);
-    onFinish();
+  const startSpeak = () => {
+    if (speakId !== activeSpeakId) return;
+
+    let started = false;
+    const startWatchdog = window.setTimeout(() => {
+      if (speakId !== activeSpeakId || started) return;
+      console.warn('SpeechSynthesis không bắt đầu sau 1.5s - mở mic tiếp tục.');
+      activeUtterance = null;
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Bỏ qua
+      }
+      onFinish();
+    }, 1500);
+    activeTimers.push(startWatchdog);
+
+    const boundedMs = Math.max(4500, Math.min(maxPlaybackMs, Math.max(4500, text.length * 115)));
+    const safetyTimer = window.setTimeout(() => {
+      if (speakId !== activeSpeakId) return;
+      activeUtterance = null;
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Bỏ qua
+      }
+      onFinish();
+    }, boundedMs);
+    activeTimers.push(safetyTimer);
+
+    const u = new SpeechSynthesisUtterance(text);
+    activeUtterance = u;
+    u.voice = viVoice;
+    u.lang = 'vi-VN';
+    u.rate = 1.05;
+    u.onstart = () => {
+      started = true;
+      window.clearTimeout(startWatchdog);
+    };
+    u.onend = () => {
+      window.clearTimeout(startWatchdog);
+      window.clearTimeout(safetyTimer);
+      if (activeUtterance === u) activeUtterance = null;
+      onFinish();
+    };
+    u.onerror = () => {
+      window.clearTimeout(startWatchdog);
+      window.clearTimeout(safetyTimer);
+      if (activeUtterance === u) activeUtterance = null;
+      onFinish();
+    };
+    window.speechSynthesis.speak(u);
   };
-  u.onerror = () => {
-    window.clearTimeout(safetyTimer);
-    onFinish();
-  };
-  window.speechSynthesis.speak(u);
+
+  if (wasActive) {
+    const t = window.setTimeout(startSpeak, 60);
+    activeTimers.push(t);
+  } else {
+    startSpeak();
+  }
 }

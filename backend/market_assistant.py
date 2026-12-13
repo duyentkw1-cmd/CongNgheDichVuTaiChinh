@@ -400,18 +400,44 @@ def extract_transaction_rules(transcript: str) -> Dict[str, Any]:
     }
 
 
+def _confirm_save_response(draft: Dict[str, Any]) -> Dict[str, Any]:
+    amt = draft.get('amount')
+    amt_str = format_spoken_vnd(amt) if amt else ""
+    item_name = draft.get('item_summary') or ""
+    t_type = "khoản thu" if draft.get('type') == 'thu' else "khoản chi"
+    reply = f"Đã lưu {t_type} {item_name} {amt_str} vào sổ.".replace("  ", " ").strip()
+    return {
+        "action": "CONFIRM_SAVE",
+        "reply_message": reply,
+        "updated_draft": draft
+    }
+
+
+def _retry_speak_response() -> Dict[str, Any]:
+    return {
+        "action": "RETRY_SPEAK",
+        "reply_message": "Vâng, bạn nói lại khoản thu chi từ đầu nhé.",
+        "updated_draft": {"type": None, "amount": None, "item_summary": None}
+    }
+
+
 def handle_confirmation_rules(confirmation_transcript: str, pending_draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Fast, local rule-based confirmation classifier for Phase 2."""
+    """Fast, local rule-based + trained ML confirmation classifier for Phase 2."""
     text = confirmation_transcript.strip()
-    clean_punct = re.sub(r'[^\w\s]', '', text.lower()).strip()
+    clean_punct = re.sub(r'[^\w\s]', ' ', text.lower())
+    clean_punct = re.sub(r'\s+', ' ', clean_punct).strip()
     clean_folded = fold(clean_punct)
+    stripped_folded = re.sub(r'^(?:o|a|um|uhm)\s+', '', clean_folded).strip()
     draft = dict(pending_draft or {})
 
-    # Check for question/unclear expressions first
-    if re.search(r'\b(gi co|sao co|cai gi|ha|sao|the nao|khong ro|o\b)', clean_folded):
+    # Check for question/unclear expressions first (only standalone filler 'o'/'a'/'ho', not 'o co')
+    if (
+        re.search(r'\b(?:gi co|sao co|cai gi|ha|sao|the nao|khong ro)\b', clean_folded)
+        or clean_folded in {'o', 'a', 'ho', 'um', 'uhm'}
+    ):
         return {
             "action": "UNCLEAR",
-            "reply_message": "Tôi chưa nghe rõ bạn đồng ý lưu hay muốn sửa. Bạn nói 'Lưu' hoặc nói lại giúp tôi nhé.",
+            "reply_message": "Tôi chưa nghe rõ bạn đồng ý lưu hay muốn sửa. Bạn nói 'Có' để lưu hoặc 'Không' để nói lại nhé.",
             "updated_draft": draft
         }
 
@@ -442,65 +468,88 @@ def handle_confirmation_rules(confirmation_transcript: str, pending_draft: Optio
             "updated_draft": updated
         }
 
+    # Web Speech API vi-VN often transcribes standalone "Không" as digit "0"
+    clean_folded = re.sub(r'(^|\s)0(?=\s|$)', r'\1khong', clean_folded).strip()
+    stripped_folded = re.sub(r'^(?:o|a|um|uhm)\s+', '', clean_folded).strip()
+
+    has_accented_negation = bool(re.search(r'\bđừng\b', clean_punct))
+    has_folded_negation = bool(
+        re.search(r'\b(?:khong|no|ko|k|chua|thoi|huy|nham|sai|bo)\b', clean_folded)
+    )
+
     # 2. CONFIRM_SAVE: Clear agreement
     confirm_tokens = {
-        'có', 'co', 'ừ', 'u', 'uh', 'vâng', 'vang', 'dạ', 'da', 'dạ có', 'da co', 'dạ vâng', 'da vang',
-        'đúng rồi', 'dung roi', 'đúng', 'dung',
-        'lưu đi', 'luu di', 'lưu', 'luu', 'ghi đi', 'ghi di', 'ghi', 'ghi vao',
-        'ok', 'oke', 'okay', 'chuẩn', 'chuan', 'chuẩn rồi', 'chuan roi',
+        'có', 'co', 'có ạ', 'co a', 'có chứ', 'co chu', 'có nha', 'co nha', 'có nhé', 'co nhe',
+        'có rồi', 'co roi', 'có đi', 'co di', 'có lưu', 'co luu', 'có ghi', 'co ghi',
+        'có muốn', 'co muon', 'có có', 'co co',
+        'ừ', 'u', 'uh', 'ừm', 'vâng', 'vang', 'vâng ạ', 'vang a',
+        'dạ', 'da', 'dạ có', 'da co', 'dạ vâng', 'da vang', 'dạ đúng', 'da dung',
+        'đúng rồi', 'dung roi', 'đúng', 'dung', 'đúng thế', 'dung the',
+        'lưu đi', 'luu di', 'lưu', 'luu', 'lưu lại', 'luu lai', 'lưu vào sổ', 'luu vao so',
+        'ghi đi', 'ghi di', 'ghi', 'ghi vao', 'ghi lại', 'ghi lai', 'ghi vào sổ', 'ghi vao so',
+        'ok', 'oke', 'okay', 'chuẩn', 'chuan', 'chuẩn rồi', 'chuan roi', 'chuẩn luôn', 'chuan luon',
         'được', 'duoc', 'được rồi', 'duoc roi', 'chính xác', 'chinh xac',
-        'yes', 'lưu luôn', 'luu luon', 'ghi luôn', 'ghi luon', 'đồng ý', 'dong y'
+        'yes', 'yep', 'yeah', 'lưu luôn', 'luu luon', 'ghi luôn', 'ghi luon',
+        'đồng ý', 'dong y', 'chốt', 'chot', 'chốt đi', 'chot di'
     }
 
     is_confirmed = (
         clean_folded in confirm_tokens
+        or stripped_folded in confirm_tokens
         or clean_punct in confirm_tokens
-        or any(clean_folded.startswith(c + ' ') for c in confirm_tokens)
+        or any(stripped_folded.startswith(c + ' ') for c in confirm_tokens)
     )
 
-    if is_confirmed and not any(w in clean_folded for w in ['khong', 'thoi', 'huy', 'nham', 'sai']):
-        amt = draft.get('amount')
-        amt_str = format_spoken_vnd(amt) if amt else ""
-        item_name = draft.get('item_summary') or ""
-        t_type = "khoản thu" if draft.get('type') == 'thu' else "khoản chi"
-        reply = f"Đã lưu {t_type} {item_name} {amt_str} vào sổ.".replace("  ", " ").strip()
-        return {
-            "action": "CONFIRM_SAVE",
-            "reply_message": reply,
-            "updated_draft": draft
-        }
+    if is_confirmed and not has_accented_negation and not has_folded_negation:
+        return _confirm_save_response(draft)
 
     # 3. RETRY_SPEAK: Clear cancellation or retry request without new data
     retry_tokens = {
-        'không', 'khong', 'không phải', 'khong phai', 'không đúng', 'khong dung',
-        'chưa đúng', 'chua dung', 'nhầm rồi', 'nham roi',
-        'nhầm', 'nham', 'sai rồi', 'sai roi', 'sai', 'nói lại', 'noi lai',
-        'làm lại', 'lam lai', 'thôi', 'thoi', 'hủy', 'huy', 'bỏ đi', 'bo di', 'bỏ qua', 'bo qua',
-        'không lưu', 'khong luu', 'đừng lưu', 'dung luu', 'từ từ', 'tu tu',
-        'không nhé', 'khong nhe', 'không đâu', 'khong dau', 'không ghi', 'khong ghi'
+        'không', 'khong', 'không ạ', 'khong a', 'không nha', 'khong nha', 'không nhé', 'khong nhe',
+        'không đâu', 'khong dau', 'không có', 'khong co', 'không phải', 'khong phai',
+        'không đúng', 'khong dung', 'chưa đúng', 'chua dung', 'nhầm rồi', 'nham roi',
+        'nhầm', 'nham', 'sai rồi', 'sai roi', 'sai', 'nói lại', 'noi lai', 'nói lại từ đầu', 'noi lai tu dau',
+        'làm lại', 'lam lai', 'ghi lại từ đầu', 'ghi lai tu dau',
+        'thôi', 'thoi', 'hủy', 'huy', 'bỏ', 'bo', 'bỏ đi', 'bo di', 'bỏ qua', 'bo qua',
+        'không lưu', 'khong luu', 'không lưu đâu', 'khong luu dau',
+        'đừng', 'đừng lưu', 'đừng ghi', 'từ từ', 'tu tu', 'khoan đã', 'khoan da',
+        'không ghi', 'khong ghi', 'không muốn', 'khong muon', 'không cần', 'khong can',
+        'nô', 'no', 'nope', 'ko', 'k', 'hông', 'hong', 'không đi', 'khong di',
+        'nói lại đi', 'noi lai di', 'làm lại đi', 'lam lai di', 'thử lại', 'thu lai', 'hủy bỏ', 'huy bo'
     }
 
     is_retry = (
-        clean_folded in retry_tokens
+        has_accented_negation
+        or clean_folded in retry_tokens
+        or stripped_folded in retry_tokens
         or clean_punct in retry_tokens
-        or any(clean_folded.startswith(r + ' ') for r in retry_tokens)
-        or clean_folded == 'không'
-        or clean_folded == 'khong'
-        or clean_folded.startswith('khong ')
-        or clean_folded.startswith('không ')
+        or any(stripped_folded.startswith(r + ' ') for r in retry_tokens)
+        or stripped_folded.startswith('khong ')
+        or stripped_folded.startswith('no ')
+        or stripped_folded.startswith('ko ')
     )
 
     if is_retry:
-        return {
-            "action": "RETRY_SPEAK",
-            "reply_message": "Vâng, bạn nói lại khoản thu chi từ đầu nhé.",
-            "updated_draft": {"type": None, "amount": None, "item_summary": None}
-        }
+        return _retry_speak_response()
 
-    # 4. UNCLEAR
+    # 4. Local trained ML confirmation classifier fallback
+    try:
+        from ml.train_confirm import predict_confirmation_intent
+        pred = predict_confirmation_intent(text)
+    except Exception:
+        pred = None
+
+    if pred is not None:
+        action, confidence = pred
+        if action == 'CONFIRM_SAVE' and confidence >= 0.55 and not has_accented_negation and not has_folded_negation:
+            return _confirm_save_response(draft)
+        if action == 'RETRY_SPEAK' and confidence >= 0.55:
+            return _retry_speak_response()
+
+    # 5. UNCLEAR
     return {
         "action": "UNCLEAR",
-        "reply_message": "Tôi chưa nghe rõ bạn đồng ý lưu hay muốn sửa. Bạn nói 'Lưu' hoặc nói lại giúp tôi nhé.",
+        "reply_message": "Tôi chưa nghe rõ bạn đồng ý lưu hay muốn sửa. Bạn nói 'Có' để lưu hoặc 'Không' để nói lại nhé.",
         "updated_draft": draft
     }
 

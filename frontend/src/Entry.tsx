@@ -10,6 +10,34 @@ import {startListening,stopListening,stopSpeaking,isSpeechSupported,speakVietnam
 // Without explicit width/height, browsers open the camera at 640x480, which is
 // too small for OCR; the camera request below asks for up to 2560x1920.
 const MAX_IMAGE_SIDE=2000;
+type QuickConfirmDecision='confirm'|'reject'|null;
+function classifyQuickConfirmation(rawTranscript:string):QuickConfirmDecision{
+ const cleanNoPunct=rawTranscript.trim().toLowerCase().replace(/[.,!?…]/g,' ').replace(/\s+/g,' ').trim();
+ if(!cleanNoPunct)return null;
+ const hasAccentedDungNeg=/\bđừng\b/i.test(cleanNoPunct);
+ const folded=cleanNoPunct.replace(/\bđừng\b/gi,'dung_neg').replace(/đ/g,'d').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().replace(/(^|\s)0(?=\s|$)/g,'$1khong').trim();
+ const hasCorrectionCue=/\d|\bk\b|\b(?:nghin|ngan|trieu|cu|chai|chuc|lit|xi|lop|tram|sua|doi|chuyen|sang|thanh|nham thanh|nham sang|bot)\b/i.test(folded);
+ if(hasCorrectionCue)return null;
+ const hasNegation=hasAccentedDungNeg||/\b(?:khong|no|nope|ko|k|chua|thoi|huy|nham|sai|bo|dung_neg)\b/i.test(folded);
+ const isPureConfirm=/^(?:(?:o|a|um|uhm)\s+)?(co|co a|co chu|co nha|co nhe|co roi|co di|co luu|co ghi|co muon|co co|u|uh|um|vang|vang a|da|da co|da vang|da dung|da luu|da ghi|ok|oke|okay|ok luu di|ok ghi di|luu|luu di|luu luon|luu nhe|luu lai|luu vao so|ghi|ghi di|ghi luon|ghi nhe|ghi lai|ghi vao so|chuan|chuan roi|chuan luon|dung|dung roi|chinh xac|duoc|duoc roi|roi|dong y|yes|yep|yeah|chot|chot di)$/i.test(folded);
+ if(isPureConfirm&&!hasNegation)return 'confirm';
+ const isPureReject=/^(?:(?:o|a|um|uhm)\s+)?(khong|khong a|khong chu|khong nha|khong nhe|khong dau|khong co|khong phai|khong dung|chua dung|khong luu|khong luu dau|khong ghi|khong ghi dau|khong ghi lai|khong muon|khong can|khong khong|khong di|hong|hong a|hong nha|no|nope|ko|k|nham|nham roi|thoi|thoi bo|thoi huy|thoi khong luu|huy|huy di|huy bo|sai|sai roi|bo|bo di|bo qua|bo qua di|noi lai|noi lai di|noi lai tu dau|lam lai|lam lai di|thu lai|ghi lai tu dau|dung_neg|dung_neg luu|dung_neg ghi|dung_neg luu nua|dung_neg ghi nua)$/i.test(folded);
+ if(isPureReject)return 'reject';
+ return null;
+}
+function formatSpokenVndClient(amount:number|null|undefined):string{
+ if(amount==null||amount<=0)return '';
+ const ty=Math.floor(amount/1_000_000_000),remTy=amount%1_000_000_000;
+ const trieu=Math.floor(remTy/1_000_000),remTrieu=remTy%1_000_000;
+ const nghin=Math.floor(remTrieu/1_000),dong=remTrieu%1_000;
+ const parts:string[]=[];
+ if(ty>0)parts.push(`${ty} tỷ`);
+ if(trieu>0)parts.push(ty>0&&trieu<100?`${String(trieu).padStart(2,'0')} triệu`:`${trieu} triệu`);
+ if(nghin>0)parts.push((ty>0||trieu>0)&&nghin<100?`${String(nghin).padStart(2,'0')} nghìn`:`${nghin} nghìn`);
+ if(dong>0)parts.push(`${dong} đồng`);
+ else if(parts.length)parts[parts.length-1]+=' đồng';
+ return parts.join(' ');
+}
 async function shrinkImage(input:File):Promise<File>{
  try{
   const bmp=await createImageBitmap(input,{imageOrientation:'from-image'});
@@ -36,11 +64,19 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
  const[history,setHistory]=useState<{action:string;at:string;detail:string}[]|null>(null);
  const recorder=useRef<MediaRecorder|null>(null),micStream=useRef<MediaStream|null>(null),camStream=useRef<MediaStream|null>(null),video=useRef<HTMLVideoElement>(null);
  const requestId=useRef(newRequestId()),uploadId=useRef<string|null>(null);
- const mountedRef=useRef(true),savedRef=useRef(false),voiceFlowSeqRef=useRef(0),busyRef=useRef(false);
+ const mountedRef=useRef(true),savedRef=useRef(false),voiceFlowSeqRef=useRef(0),busyRef=useRef(false),confirmInterimTimerRef=useRef<number|null>(null),recordRef=useRef<(forceStart?:boolean,retryCount?:number)=>Promise<void>>(async()=>{});
  busyRef.current=busy;
+
+ function clearConfirmInterimTimer(){
+  if(confirmInterimTimerRef.current!==null){
+   window.clearTimeout(confirmInterimTimerRef.current);
+   confirmInterimTimerRef.current=null;
+  }
+ }
 
  function cancelVoiceFlow(){
   voiceFlowSeqRef.current+=1;
+  clearConfirmInterimTimer();
   stopListening();
   stopSpeaking();
   setIsListeningConfirm(false);
@@ -52,6 +88,7 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
   return()=>{
    mountedRef.current=false;
    voiceFlowSeqRef.current+=1;
+   clearConfirmInterimTimer();
    stopListening();
    if(!savedRef.current)stopSpeaking();
    if(recorder.current?.state==='recording')recorder.current.stop();
@@ -73,15 +110,17 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
  function goBackToInput(restartVoice=false){
   cancelVoiceFlow();
   setStep('input');
+  setError('');
   if(restartVoice){
    setTab('voice');
    setText('');
    const retrySeq=++voiceFlowSeqRef.current;
-   speakVietnamese('Vâng, bạn nói lại khoản thu chi từ đầu nhé.',()=>{
+   setConfirmStatus('Đã nhận "Không" — Vâng, mời bạn nói lại từ đầu nhé...');
+   speakVietnamese('Vâng, mời bạn nói lại từ đầu nhé.',()=>{
     if(!mountedRef.current||voiceFlowSeqRef.current!==retrySeq)return;
     setTimeout(()=>{
-     if(mountedRef.current&&voiceFlowSeqRef.current===retrySeq)void record();
-    },250);
+     if(mountedRef.current&&voiceFlowSeqRef.current===retrySeq)void recordRef.current(true,0);
+    },150);
    });
   }
  }
@@ -106,8 +145,8 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
     if(source==='voice'&&isSpeechSupported()){
      setTimeout(()=>{
       if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
-      listenForConfirmation(newDraft,newItems);
-     },250);
+      listenForConfirmation(newDraft,newItems,0);
+     },160);
     }else{
      setConfirmStatus('Đã đọc xong lời nhắc. Bạn kiểm tra và bấm lưu.');
     }
@@ -117,16 +156,17 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
   }
  }
 
- function listenForConfirmation(currentDraft:Draft,currentItems:DraftItem[]=items){
+ function listenForConfirmation(currentDraft:Draft,currentItems:DraftItem[]=items,retryCount=0){
   if(!isSpeechSupported()||!mountedRef.current)return;
   const seq=voiceFlowSeqRef.current;
+  clearConfirmInterimTimer();
   stopListening();
   stopSpeaking();
   setIsListeningConfirm(true);
   setConfirmStatus(
    currentItems.length>1
     ?'Đang lắng nghe: Bạn nói "Có" để lưu cả danh sách, hoặc "Không" để nói lại...'
-    :'Đang lắng nghe: Bạn nói "Có" để lưu, "Không" để nói lại, hoặc đọc số tiền muốn sửa...'
+    :'Đang lắng nghe: Bạn nói "Có" để lưu ngay, "Không" để nói lại, hoặc đọc số tiền muốn sửa...'
   );
 
   let processed=false;
@@ -138,26 +178,25 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
    if(!clean)return;
 
    processed=true;
+   clearConfirmInterimTimer();
    setIsListeningConfirm(false);
    stopListening();
 
-   const cleanNoPunct=clean.replace(/[.,!?…]/g,' ').replace(/\s+/g,' ').trim();
-   const hasCorrectionCue=/\d|\bk\b|nghìn|nghin|ngàn|ngan|triệu|trieu|củ|cu|chục|chuc|lít|lit|sửa|sua|đổi|doi|sang|thành|thanh|nhầm thành|nham thanh|nhầm sang|nham sang/i.test(cleanNoPunct);
-   const isPureConfirm=/^(có|co|ừ|u|uh|vâng|vang|vâng ạ|vang a|dạ có|da co|dạ vâng|da vang|ok|oke|okay|lưu|luu|lưu đi|luu di|lưu luôn|luu luon|ghi|ghi đi|ghi di|ghi luôn|ghi luon|chuẩn|chuan|chuẩn rồi|chuan roi|đúng|dung|đúng rồi|dung roi|được|duoc|được rồi|duoc roi|rồi|roi|đồng ý|dong y|yes)$/i.test(cleanNoPunct);
-   const isPureReject=/^(không|khong|không phải|khong phai|không đúng|khong dung|chưa đúng|chua dung|không lưu|khong luu|không ghi|khong ghi|nhầm|nham|nhầm rồi|nham roi|thôi|thoi|hủy|huy|sai|sai rồi|sai roi|bỏ|bỏ đi|bo di|nói lại|noi lai|nói lại từ đầu|noi lai tu dau|làm lại|lam lai)$/i.test(cleanNoPunct);
+   const quick=classifyQuickConfirmation(transcript);
 
    if(currentItems.length>1){
-    if(isPureConfirm&&!hasCorrectionCue){
+    if(quick==='confirm'){
      setConfirmStatus(`Đang lưu ${currentItems.length} giao dịch vào sổ...`);
      const ok=await saveAllItems(currentItems,currentDraft);
      if(ok){
       speakVietnamese(`Đã lưu ${currentItems.length} giao dịch vào sổ.`);
      }else if(mountedRef.current){
       setConfirmStatus('Chưa lưu được danh sách giao dịch. Bạn kiểm tra lỗi bên dưới.');
+      speakVietnamese('Chưa lưu được danh sách giao dịch. Bạn kiểm tra lại bên dưới nhé.');
      }
      return;
     }
-    if(isPureReject&&!hasCorrectionCue){
+    if(quick==='reject'){
      goBackToInput(true);
      return;
     }
@@ -165,24 +204,27 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
     speakVietnamese('Bạn nói Có để lưu cả danh sách, hoặc Không để nói lại từ đầu nhé.',()=>{
      if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
      setTimeout(()=>{
-      if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(currentDraft,currentItems);
-     },250);
+      if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(currentDraft,currentItems,0);
+     },160);
     });
     return;
    }
 
-   if(isPureConfirm&&!hasCorrectionCue){
+   if(quick==='confirm'){
     setConfirmStatus('Đã xác nhận. Đang lưu vào sổ...');
     const ok=await save(currentDraft);
     if(ok){
-     speakVietnamese('Đã lưu khoản '+(currentDraft.kind==='income'?'thu':'chi')+' vào sổ.');
+     const spokenAmt=formatSpokenVndClient(currentDraft.amount);
+     const kindLabel=currentDraft.kind==='income'?'thu':'chi';
+     speakVietnamese(spokenAmt?`Đã lưu khoản ${kindLabel} ${spokenAmt} vào sổ.`:`Đã lưu khoản ${kindLabel} vào sổ.`);
     }else if(mountedRef.current){
      setConfirmStatus('Chưa lưu được. Bạn kiểm tra lại thông tin bên dưới.');
+     speakVietnamese('Chưa lưu được vào sổ. Bạn kiểm tra lại thông tin bên dưới nhé.');
     }
     return;
    }
 
-   if(isPureReject&&!hasCorrectionCue){
+   if(quick==='reject'){
     goBackToInput(true);
     return;
    }
@@ -212,6 +254,7 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
       speakVietnamese(res.reply_message||'Đã lưu vào sổ.');
      }else if(mountedRef.current){
       setConfirmStatus('Chưa lưu được. Bạn kiểm tra lại thông tin bên dưới.');
+      speakVietnamese('Chưa lưu được vào sổ. Bạn kiểm tra lại thông tin bên dưới nhé.');
      }
     }else if(res.action==='RETRY_SPEAK'){
      goBackToInput(true);
@@ -234,8 +277,8 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
      speakVietnamese(res.reply_message,()=>{
       if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
       setTimeout(()=>{
-       if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(updatedDraft,[]);
-      },250);
+       if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(updatedDraft,[],0);
+      },160);
      });
     }else{
      const unclearMsg=res.reply_message||'Tôi chưa nghe rõ. Bạn nói Có để lưu hoặc Không để nói lại nhé.';
@@ -243,8 +286,8 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
      speakVietnamese(unclearMsg,()=>{
       if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
       setTimeout(()=>{
-       if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(currentDraft,currentItems);
-      },250);
+       if(mountedRef.current&&voiceFlowSeqRef.current===seq)listenForConfirmation(currentDraft,currentItems,0);
+      },160);
      });
     }
    }catch{
@@ -258,18 +301,50 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
    (transcript,isFinal)=>{
     if(!mountedRef.current||voiceFlowSeqRef.current!==seq||processed)return;
     latestTranscript=transcript.trim();
-    if(!isFinal){
-     if(latestTranscript)setConfirmStatus(`Đang nghe: "${latestTranscript}"...`);
+    if(!latestTranscript)return;
+    clearConfirmInterimTimer();
+    if(isFinal){
+     void handleTranscript(latestTranscript);
      return;
     }
-    void handleTranscript(latestTranscript);
+    setConfirmStatus(`Đang nghe: "${latestTranscript}"...`);
+    const quickInterim=classifyQuickConfirmation(latestTranscript);
+    const delayMs=quickInterim==='confirm'?260:quickInterim==='reject'?420:1100;
+    confirmInterimTimerRef.current=window.setTimeout(()=>{
+     if(mountedRef.current&&voiceFlowSeqRef.current===seq&&!processed&&latestTranscript){
+      void handleTranscript(latestTranscript);
+     }
+    },delayMs);
    },
-   ()=>{
+   (err)=>{
+    clearConfirmInterimTimer();
     if(!mountedRef.current||voiceFlowSeqRef.current!==seq||processed)return;
+    if(latestTranscript){
+     void handleTranscript(latestTranscript);
+     return;
+    }
+    if((err?.error==='no-speech'||err?.error==='aborted')&&retryCount<2){
+     setConfirmStatus('Chưa nghe thấy bạn trả lời, đang lắng nghe lại...');
+     window.setTimeout(()=>{
+      if(mountedRef.current&&voiceFlowSeqRef.current===seq&&!processed){
+       listenForConfirmation(currentDraft,currentItems,retryCount+1);
+      }
+     },160);
+     return;
+    }
     setIsListeningConfirm(false);
-    setConfirmStatus('Chưa nghe rõ phản hồi. Bạn bấm "Bật mic nói Có / Không" hoặc bấm nút Lưu.');
+    if(err?.error==='not-allowed'||err?.error==='service-not-allowed'){
+     setConfirmStatus('Trình duyệt chưa cấp quyền micro. Bạn cấp quyền mic hoặc bấm nút Lưu bên dưới.');
+    }else if(err?.error==='network'){
+     setConfirmStatus('Mất kết nối nhận diện giọng nói của trình duyệt. Bạn bấm "Bật mic nói Có / Không" hoặc bấm nút bên dưới.');
+    }else if(err?.error==='audio-capture'){
+     setConfirmStatus('Không tìm thấy micro đang hoạt động. Bạn kiểm tra micro hoặc bấm nút bên dưới.');
+    }else{
+     setConfirmStatus('Chưa nghe rõ phản hồi. Bạn bấm "Bật mic nói Có / Không" hoặc bấm nút Lưu.');
+    }
    },
    ()=>{
+    clearConfirmInterimTimer();
     if(!mountedRef.current||voiceFlowSeqRef.current!==seq||processed)return;
     if(latestTranscript){
      void handleTranscript(latestTranscript);
@@ -303,16 +378,17 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
   }
  }
 
- async function record(){
+ async function record(forceStart=false,retryCount=0){
   setError('');
-  if(recording){
+  if(recording&&!forceStart){
    stopListening();
    recorder.current?.stop();
    setRecording(false);
    return;
   }
   stopSpeaking();
-  voiceFlowSeqRef.current+=1;
+  const seq=++voiceFlowSeqRef.current;
+  setConfirmStatus('');
   if(isSpeechSupported()){
    setRecording(true);
    setSeconds(0);
@@ -320,6 +396,7 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
    let voiceHandled=false;
    startListening(
     (transcript,isFinal)=>{
+     if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
      latestVoiceTranscript=transcript;
      setText(transcript);
      if(isFinal&&!voiceHandled){
@@ -329,17 +406,32 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
      }
     },
     (err)=>{
+     if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
      setRecording(false);
      if((err?.error==='network'||err?.error==='service-not-allowed')&&meta.ai.voice){
       void startLocalRecorder();
+      return;
+     }
+     if((err?.error==='aborted'||err?.error==='no-speech')&&forceStart&&retryCount<2){
+      setConfirmStatus('Đang bật lại micro để bạn nói từ đầu...');
+      window.setTimeout(()=>{
+       if(mountedRef.current&&voiceFlowSeqRef.current===seq){
+        void recordRef.current(true,retryCount+1);
+       }
+      },220);
+      return;
+     }
+     if(err?.error==='no-speech'){
+      setError('Chưa nghe thấy bạn nói. Hãy chạm micro và nói lại nhé.');
       return;
      }
      const msg=err?.error==='not-allowed'?'Chưa cấp quyền micro trên trình duyệt.':(err?.message||'Lỗi nhận diện giọng nói.');
      setError(msg);
     },
     ()=>{
+     if(!mountedRef.current||voiceFlowSeqRef.current!==seq)return;
      setRecording(false);
-     if(!voiceHandled&&latestVoiceTranscript.trim()&&mountedRef.current){
+     if(!voiceHandled&&latestVoiceTranscript.trim()){
       voiceHandled=true;
       void analyze(latestVoiceTranscript,false,'voice');
      }
@@ -350,15 +442,19 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
   }
   await startLocalRecorder();
  }
+ recordRef.current=record;
 
  function setKind(kind:Kind){setDraft(d=>({...d,kind,category:kind==='income'?'sales':'materials'}));}
 
  async function save(customDraft?:Draft):Promise<boolean>{
   if(busyRef.current)return false;
   voiceFlowSeqRef.current+=1;
+  clearConfirmInterimTimer();
   stopListening();
   setIsListeningConfirm(false);
-  const target=customDraft||draft;
+  const rawTarget=customDraft||draft;
+  const safeDescription=(rawTarget.description||'').trim()||(rawTarget.kind==='income'?'Khoản thu':'Khoản chi');
+  const target:Draft={...rawTarget,description:safeDescription};
   if(target.amount==null||target.amount<=0){
    setError('Vui lòng nhập số tiền hợp lệ trước khi lưu.');
    return false;
@@ -469,7 +565,7 @@ export default function Entry({mode,editing,meta,onClose,onSaved}:Props){
  return <Sheet title={editing?'Chi tiết giao dịch':step==='review'?'Kiểm tra & xác nhận':'Ghi một khoản mới'} subtitle={editing?prettyDate(editing.date):step==='review'?'Xem lại số tiền trước khi ghi vào sổ.':'Chọn cách thuận tiện nhất cho bạn.'} onClose={onClose}>
  {!editing&&<div className="entry-tabs">{([['voice','Giọng nói',Mic],['image','Hình ảnh',Camera],['text','Tự nhập',PenLine]] as const).map(([k,label,Icon])=><button key={k} disabled={busy} className={tab===k?'selected':''} onClick={()=>switchTab(k)}><Icon size={18}/>{label}</button>)}</div>}
  {step==='input'&&<>
- {tab==='voice'&&<><div className={'voice-panel '+(recording?'recording':'')}><div className="voice-waves">{Array.from({length:19},(_,i)=><i key={i} style={{height:(10+Math.abs(Math.sin(i*2))*35)+'px',animationDelay:i*.06+'s'}}/>)}</div><button className="record-button" onClick={record} aria-label={recording?'Dừng ghi âm':'Bắt đầu ghi âm'}>{recording?<Square size={26} fill="currentColor"/>:<Mic size={30}/>}</button><h3>{recording?`Đang nghe… ${seconds}s`:'Chạm micro và nói'}</h3><p>“Mua nguyên liệu 600 nghìn,<br/>trả bằng tiền mặt.”</p><small>{isSpeechSupported()?'Tự động nhận diện chữ & phân loại khi ngừng nói':'Ghi tối đa 30 giây · Xin quyền micro khi chạm'}</small></div><label className="secondary audio-upload"><Upload size={16}/> Hoặc tải bản ghi<input type="file" accept="audio/*,.webm,.m4a,.wav,.mp3" onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>5*1024*1024){setError('Bản ghi tối đa 5 MB và 30 giây.');}else{setAudio(f);setSeconds(0);setError('');}}e.target.value='';}}/></label>{audioUrl&&<div className="audio-preview"><audio controls src={audioUrl}/><p>{seconds?`Đã ghi ${seconds} giây.`:'Đã chọn bản ghi.'} Bạn có thể nghe lại.</p>{meta.ai.voice&&<button className="primary" disabled={busy} onClick={()=>uploadAnalysis('voice')}>{busy?<Spinner/>:<Sparkles size={18}/>} Nhận dạng bản ghi</button>}</div>}{!meta.ai.voice&&!isSpeechSupported()&&<Message>Chưa có bộ nhận giọng nói. Xem AI trên máy trong Tài khoản. Bạn vẫn có thể ghi âm, nghe lại hoặc nhập bản chép.</Message>}<button className="sample-button" disabled={busy||recording} onClick={()=>{setText(sampleVoice);void analyze(sampleVoice,true,'voice');}}><Sparkles size={17}/> Thử câu mẫu (văn bản) <ArrowRight size={16}/></button><label>Bản chép / chỉnh lại lời nói<textarea value={text} onChange={e=>setText(e.target.value)} placeholder="Nhập câu bạn muốn ghi nhận hoặc nói qua micro…" rows={3}/></label><button className="primary" style={{marginTop:'12px',width:'100%'}} disabled={!text.trim()||busy||!meta.ai.text} onClick={()=>analyze()}>{busy?<Spinner/>:<Sparkles size={18}/>} Phân tích dữ liệu giọng nói</button></>}
+ {tab==='voice'&&<><div className={'voice-panel '+(recording?'recording':'')}><div className="voice-waves">{Array.from({length:19},(_,i)=><i key={i} style={{height:(10+Math.abs(Math.sin(i*2))*35)+'px',animationDelay:i*.06+'s'}}/>)}</div><button className="record-button" onClick={()=>void record()} aria-label={recording?'Dừng ghi âm':'Bắt đầu ghi âm'}>{recording?<Square size={26} fill="currentColor"/>:<Mic size={30}/>}</button><h3>{recording?`Đang nghe… ${seconds}s`:(confirmStatus||'Chạm micro và nói')}</h3><p>“Mua nguyên liệu 600 nghìn,<br/>trả bằng tiền mặt.”</p><small>{isSpeechSupported()?'Tự động nhận diện chữ & phân loại khi ngừng nói':'Ghi tối đa 30 giây · Xin quyền micro khi chạm'}</small></div><label className="secondary audio-upload"><Upload size={16}/> Hoặc tải bản ghi<input type="file" accept="audio/*,.webm,.m4a,.wav,.mp3" onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>5*1024*1024){setError('Bản ghi tối đa 5 MB và 30 giây.');}else{setAudio(f);setSeconds(0);setError('');}}e.target.value='';}}/></label>{audioUrl&&<div className="audio-preview"><audio controls src={audioUrl}/><p>{seconds?`Đã ghi ${seconds} giây.`:'Đã chọn bản ghi.'} Bạn có thể nghe lại.</p>{meta.ai.voice&&<button className="primary" disabled={busy} onClick={()=>uploadAnalysis('voice')}>{busy?<Spinner/>:<Sparkles size={18}/>} Nhận dạng bản ghi</button>}</div>}{!meta.ai.voice&&!isSpeechSupported()&&<Message>Chưa có bộ nhận giọng nói. Xem AI trên máy trong Tài khoản. Bạn vẫn có thể ghi âm, nghe lại hoặc nhập bản chép.</Message>}<button className="sample-button" disabled={busy||recording} onClick={()=>{setText(sampleVoice);void analyze(sampleVoice,true,'voice');}}><Sparkles size={17}/> Thử câu mẫu (văn bản) <ArrowRight size={16}/></button><label>Bản chép / chỉnh lại lời nói<textarea value={text} onChange={e=>setText(e.target.value)} placeholder="Nhập câu bạn muốn ghi nhận hoặc nói qua micro…" rows={3}/></label><button className="primary" style={{marginTop:'12px',width:'100%'}} disabled={!text.trim()||busy||!meta.ai.text} onClick={()=>analyze()}>{busy?<Spinner/>:<Sparkles size={18}/>} Phân tích dữ liệu giọng nói</button></>}
  {tab==='image'&&<>{camera?<div className="camera-view"><video ref={video} playsInline muted/><button className="primary" onClick={capture}><Camera size={20}/> Chụp ảnh</button><button className="text-link" onClick={()=>setCamera(false)}>Đóng camera</button></div>:preview?<div className="receipt-preview"><img src={preview} alt="Ảnh chứng từ bạn đã chọn"/><button className="icon-button" aria-label="Bỏ ảnh" onClick={()=>{setFile(null);uploadId.current=null;}}><Trash2 size={18}/></button></div>:<div className="upload-placeholder"><span><ImagePlus size={32}/></span><h3>Ghi nhanh từ chứng từ</h3><p>Chụp rõ nội dung và tổng tiền.<br/>JPG, PNG, WebP · tối đa 5 MB</p></div>}<div className="image-actions"><button className="secondary" onClick={()=>setCamera(true)}><Camera size={18}/> Chụp ảnh</button><label className="secondary upload-label"><Upload size={18}/> Tải ảnh lên<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{void selectImage(e.target.files?.[0]);e.target.value='';}}/></label></div>{file&&<label className="checkbox"><input type="checkbox" checked={keepImage} onChange={e=>setKeepImage(e.target.checked)}/><span>Lưu ảnh kèm giao dịch sau khi xác nhận</span></label>}{file&&meta.ai.image&&<button className="primary" disabled={busy} onClick={()=>uploadAnalysis('image')}>{busy?<Spinner/>:<Sparkles size={18}/>} Đọc thông tin từ ảnh</button>}{!meta.ai.image&&<Message>Chưa có bộ đọc ảnh. Xem AI trên máy trong Tài khoản để cài Tesseract; hoặc nhập nội dung chứng từ.</Message>}<button className="sample-button" disabled={busy} onClick={async()=>{setBusy(true);try{const res=await fetch('/sample-receipt.png');if(!res.ok)throw new Error('Không mở được ảnh mẫu.');const blob=await res.blob();await selectImage(new File([blob],'chung-tu-mau.png',{type:'image/png'}));setText('');if(!meta.ai.image)throw new Error('Cần cài Tesseract để đọc ảnh mẫu. Xem mục AI trên máy.');const form=new FormData();form.append('file',blob,'chung-tu-mau.png');review(await api<Draft>('/api/ai/image',{method:'POST',body:form}),'image');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}><Sparkles size={17}/> Thử chứng từ mẫu <ArrowRight size={16}/></button><label>Nội dung trên chứng từ<textarea rows={3} placeholder="Ví dụ: Mua nguyên liệu 650.000 đồng…" value={text} onChange={e=>setText(e.target.value)}/></label>{text.trim()&&<button className="secondary" onClick={()=>analyze()} disabled={busy||!meta.ai.text}>Phân tích nội dung đã nhập</button>}</>}
  {tab==='text'&&<><div className="text-intro"><span className="sparkle-box"><Sparkles size={21}/></span><div><h3>Ghi theo cách bạn nói</h3><p>Một câu ngắn, đầy đủ số tiền và nội dung.</p></div></div><textarea className="quick-text" aria-label="Nội dung thu chi" value={text} onChange={e=>setText(e.target.value)} placeholder="Ví dụ: Hôm nay thu tiền bán hàng 2 triệu, chuyển khoản." rows={5}/><div className="example-chips"><button onClick={()=>setText('Mua nguyên liệu 800 nghìn, trả tiền mặt')}>Mua nguyên liệu 800 nghìn</button><button onClick={()=>setText('Thu tiền bán hàng 2 triệu, chuyển khoản')}>Thu tiền bán hàng 2 triệu</button></div><button className="primary" disabled={!text.trim()||busy||!meta.ai.text} onClick={()=>analyze()}>{busy?<Spinner/>:<Sparkles size={18}/>} Phân tích & phân loại</button><button className="manual-link" onClick={()=>{setDraft({...blank(),description:text});setStep('review');}}><PenLine size={16}/> Hoặc điền biểu mẫu trực tiếp</button>{!meta.ai.text&&<Message>Thiếu mô hình phân loại. Mở Tài khoản → AI trên máy để xem hướng dẫn.</Message>}<p className="footnote">Phân tích trên máy. Bạn kiểm tra trước khi lưu.</p></>}
  <p className="local-privacy"><ShieldCheck size={14}/> Dữ liệu được xử lý trên máy của bạn.</p>
